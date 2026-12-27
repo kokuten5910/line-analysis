@@ -182,10 +182,21 @@
             <option value="hide">⭐ お気に入り数：非表示</option>
         </select>
     </div>
+    <div class="hide-on-capture" style="text-align: right; margin-bottom: 2px;">
+        <details style="display: inline-block; text-align: left; font-size: 10px; color: #aaa;">
+            <summary style="cursor: pointer; text-align: right;">⚙️ 個数計算の設定</summary>
+            <div style="padding: 6px 8px; margin-top: 3px; background: #f8f9fa; border: 1px solid #eee; border-radius: 6px; color: #666; font-size: 11px; line-height: 1.6; max-width: 320px;">
+                <b>210円の作品</b>のタイトル（1行に1作品）<br>
+                <textarea id="price210Titles" rows="6" style="width: 100%; font-size: 12px; box-sizing: border-box;" placeholder="例：ひつじのお正月！新年のごあいさつ"></textarea><br>
+                <div id="price210Matches" style="margin: 3px 0; color: #555;"></div>
+                <span style="color:#999;">通常（190円）は分配金52/67円、210円作品は75/88円を1個として計算します。変更後は<b>売上CSVを読み込み直して</b>ください。</span>
+            </div>
+        </details>
+    </div>
     <h1>📊 LINE売上・お気に入り分析ツール</h1>
     
     <div class="file-input-area" id="dropArea" onclick="document.getElementById('csvFile').click()">
-        <p style="margin: 0; font-size: 13px; font-weight: bold; color: #06C755;">売上CSV・ショップ(日付)CSV・お気に入り履歴CSVをドロップ</p>
+        <p style="margin: 0; font-size: 13px; font-weight: bold; color: #06C755;">売上CSV・ショップ(日付)CSV・お気に入り履歴CSV・公式分配金CSVをドロップ</p>
         <span style="font-size: 10px; color: #7f8c8d;">※ファイルをまとめて一度に入れても、順不同で正しく解析・結合されます</span>
         <input type="file" id="csvFile" accept=".csv" multiple>
     </div>
@@ -383,6 +394,31 @@
         <canvas id="favoriteDiffChart"></canvas>
     </div>
 </div>
+
+            <div class="chart-container full-width" id="card-premium">
+                <h3>
+                    <span>💎 プレミアム分配金（公式CSV）</span>
+                    <div class="filter-group">
+                        <select id="premiumMonthFilter" class="month-select">
+                            <option value="all">全期間</option>
+                        </select>
+                        <button class="card-save-btn hide-on-capture" onclick="saveSingleElement('card-premium', 'プレミアム分配金')">📸 保存</button>
+                    </div>
+                </h3>
+                <div id="premiumSummary" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; margin-bottom: 10px;"></div>
+                <div id="premiumNote" style="font-size: 11px; color: #888; margin-bottom: 8px; line-height: 1.6;"></div>
+                <div style="overflow-x: auto;">
+                    <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
+                        <thead><tr style="background:#f4f6f9; text-align:left;">
+                            <th style="padding:6px; border-bottom:2px solid #ddd; width:34px;">#</th>
+                            <th style="padding:6px; border-bottom:2px solid #ddd;">作品（公式CSVのタイトル → 紐付け）</th>
+                            <th style="padding:6px; border-bottom:2px solid #ddd; text-align:center;">種別</th>
+                            <th style="padding:6px; border-bottom:2px solid #ddd; text-align:right;">分配金</th>
+                        </tr></thead>
+                        <tbody id="premiumTableBody"></tbody>
+                    </table>
+                </div>
+            </div>
 
             <div class="chart-container full-width" id="card-pareto">
                 <h3>
@@ -587,6 +623,7 @@
     let rawDates = [];
 
     let dailySoldTitlesLog = {}; 
+    let globalPremiumRows = []; // 公式分配金CSV {period:'YYYY年MM月', type, id, title, amount}
     let globalTitleCategory = {}; // 売上CSVのカテゴリ（ランキングのカテゴリ絞り込み用）
     let globalWeekdayAverages = Array(7).fill(0); // ✨ 着地予測（曜日パターン基準）で使用
     let globalWeekdayAveragesRecent = Array(7).fill(0); // ✨ 直近4週間の曜日別平均（曜日別売上カードの切替用）
@@ -606,10 +643,64 @@
         return c.includes('着せ替え') || c.includes('着せかえ') || c.toLowerCase().includes('theme');
     }
 
-    function estimateQty(salesAmt, category) {
+    // ✨ スタンプ・絵文字の「1個あたりの分配金（日本）」の幅（販売経路で2通り）
+    //   通常の作品（販売価格190円） : 52円 or 67円
+    //   210円の作品（あけおめ等）   : 75円 or 88円
+    const UNIT_RANGE_STANDARD = [52, 67];
+    const UNIT_RANGE_PRICE210 = [75, 88];
+    // 210円の作品（タイトルを1行1作品で登録。一部だけでも・前後に言葉が付いていても一致します）
+    const DEFAULT_PRICE210_TITLES = [
+        '手書き風敬語の年末年始と感謝の絵文字',
+        'ひつじのお正月！新年のごあいさつ',
+        '司書くまのあけおめと冬の毎日',
+        'メガネちゃんのお正月あいさつ',
+        '和風筆文字のお正月絵文字'
+    ];
+    const normalizeTitleForMatch = (t) => (t || '').replace(/[\s\u3000!！?？♡♥~〜～【】「」『』\[\]()（）・、。,.☆★♪]/g, '');
+
+    function getPrice210Titles() {
+        try {
+            const saved = localStorage.getItem('analyzerPrice210Titles');
+            if (saved !== null) return saved.split(/\n/).map(x => x.trim()).filter(Boolean);
+        } catch (e) {}
+        return DEFAULT_PRICE210_TITLES;
+    }
+    // 登録タイトルと作品タイトルを、記号や空白を除いて「どちらかが他方を含む」で照合
+    function isPrice210Title(title) {
+        const nt = normalizeTitleForMatch(title);
+        if (!nt) return false;
+        return getPrice210Titles().some(e => {
+            const ne = normalizeTitleForMatch(e);
+            return ne.length >= 4 && (nt.includes(ne) || ne.includes(nt));
+        });
+    }
+
+    // 売上額から個数を推定：n個の分配金は n×下限 〜 n×上限 の範囲に入る。
+    // 範囲に入るnを選び、重なる場合は平均単価に近いnを、どれにも入らない場合は最も近いnを採用
+    function estimateQtyByRange(salesAmt, low, high) {
+        if (salesAmt <= 0) return 0;
+        const avg = (low + high) / 2;
+        const guess = Math.max(1, Math.round(salesAmt / avg));
+        let best = null;
+        for (let n = Math.max(1, guess - 2); n <= guess + 2; n++) {
+            const lo = n * low, hi = n * high;
+            const dist = salesAmt < lo ? lo - salesAmt : (salesAmt > hi ? salesAmt - hi : 0);
+            const center = Math.abs(salesAmt - n * avg);
+            if (!best || dist < best.dist || (dist === best.dist && center < best.center)) best = { n, dist, center };
+        }
+        return best.n;
+    }
+
+    function estimateQty(salesAmt, category, title) {
         if (salesAmt <= 0) return 0;
 
-        const unitPrice = isKisekaeCategory(category) ? UNIT_PRICE_KISEKAE : UNIT_PRICE_STICKER_EMOJI;
+        if (!isKisekaeCategory(category)) {
+            const is210 = isPrice210Title(title);
+            const range = is210 ? UNIT_RANGE_PRICE210 : UNIT_RANGE_STANDARD;
+            return estimateQtyByRange(salesAmt, range[0], range[1]);
+        }
+
+        const unitPrice = UNIT_PRICE_KISEKAE;
 
         // 基準単価52円のときの実績しきい値（75/120/170）と同じ比率を
         // 新しい単価にも適用し、少数個数のブレを吸収します
@@ -678,6 +769,16 @@
     document.getElementById('paretoCategoryFilter').addEventListener('change', () => { updateParetoCard(); });
     document.getElementById('paretoMonthFilter').addEventListener('change', () => { updateParetoCard(); });
     document.getElementById('spikeSensitivity').addEventListener('change', () => { updateSpikeCard(); });
+    document.getElementById('premiumMonthFilter').addEventListener('change', () => { updatePremiumCard(); });
+    (function() {
+        const tInput = document.getElementById('price210Titles');
+        tInput.value = getPrice210Titles().join('\n');
+        tInput.addEventListener('change', () => {
+            try { localStorage.setItem('analyzerPrice210Titles', tInput.value); } catch (e) {}
+            renderPrice210Matches();
+        });
+    })();
+    updatePremiumCard();
     document.getElementById('monthCompositionModeFilter').addEventListener('change', () => { updateMonthCompositionChartOnly(); });
     trendMonthFilter.addEventListener('change', () => { updateTrendChartOnly(); });
     logMonthFilter.addEventListener('change', () => { rebuildDailyLogTable(); });
@@ -688,6 +789,7 @@
         let loadedSalesCount = 0;
         let loadedFavCount = 0;
         let loadedShopCount = 0;
+        let loadedPremiumCount = 0;
 
         for (let i = 0; i < files.length; i++) {
             const name = files[i].name;
@@ -705,7 +807,10 @@
             
             reader.onload = function(e) {
                 const text = e.target.result;
-                if (text.includes('favorite_count') || text.includes('お気に入り')) {
+                if (isOfficialReturnCSV(text)) {
+                    const pcount = parseOfficialReturnCSV(text);
+                    loadedPremiumCount += pcount;
+                } else if (text.includes('favorite_count') || text.includes('お気に入り')) {
                     const count = parseFavoriteCSV(text);
                     loadedFavCount += count;
                 } else if (text.includes('日付') && text.includes('売上')) {
@@ -725,7 +830,10 @@
                     if (loadedFavCount > 0) statusParts.push(`⭐️ お気に入り履歴の同期を完了しました。`);
                     if (loadedShopCount > 0) statusParts.push(`🛍️ スキャンCSVから計 ${loadedShopCount} 件の「販売開始日」と画像を同期しました。`);
                     
+                    if (loadedPremiumCount > 0) statusParts.push(`💎 公式CSVからプレミアム分配金（${loadedPremiumCount}作品分）を読み込みました。`);
                     if(statusParts.length > 0) { showStatus(statusParts.join('<br>')); }
+                    updatePremiumCard();
+                    renderPrice210Matches();
                     refreshDashboard();
                 }
             };
@@ -744,6 +852,8 @@
         if (imgIdx === -1) imgIdx = header.indexOf('画像URL');
         const releaseIdx = header.indexOf('販売開始日');
         const shopUrlIdx = header.indexOf('ショップURL');
+        const itemIdIdx = header.indexOf('アイテムID');
+        const itemIdMap = (itemIdIdx !== -1) ? loadItemIdMap() : null;
         
         let categoryIdx = header.indexOf('カテゴリ');
         if (categoryIdx === -1) categoryIdx = header.indexOf('タイプ');
@@ -760,6 +870,10 @@
 
             if (!globalShopData[title]) {
                 globalShopData[title] = { imgUrl: null, releaseDate: null, category: '不明' };
+            }
+            if (itemIdMap && row[itemIdIdx]) {
+                const iid = row[itemIdIdx].replace(/^"|"$/g, '').trim();
+                if (iid) itemIdMap[iid] = title;
             }
             if (imgIdx !== -1 && row[imgIdx]) {
                 const rawImg = row[imgIdx].replace(/^"|"$/g, '').trim();
@@ -790,6 +904,7 @@
             }
             addedCount++;
         }
+        if (itemIdMap) saveItemIdMap(itemIdMap);
         return addedCount;
     }
 
@@ -882,7 +997,7 @@ function parseFavoriteCSV(text) {
             const dateObj = parseSafeDate(dateStr);
             if (isNaN(dateObj.getTime())) continue;
             
-            const qty = estimateQty(sales, category);
+            const qty = estimateQty(sales, category, title);
             if (category) globalTitleCategory[title] = category;
             rawDates.push(dateObj);
 
@@ -1368,10 +1483,10 @@ function rebuildDailyLogTable() {
             `;
             tbody.appendChild(tr);
         });
-    }
         if (matchCount === 0) {
             tbody.innerHTML = `<tr><td colspan="3" style="text-align:center; color:#95a5a6;">該当期間に売上データはありません</td></tr>`;
         }
+    }
 
 
     // ===== 共通：作品のカテゴリ判定 =====
@@ -1519,6 +1634,148 @@ function rebuildDailyLogTable() {
             row.innerHTML = `<div style="display:flex; justify-content:space-between; align-items:baseline; gap:8px; margin-bottom:4px;"><span style="font-weight:bold; color:#d35400; cursor:pointer;" onclick="showDailyDetail('${sp.day.key}'); document.getElementById('daily-detail-area').scrollIntoView({behavior:'smooth'});" title="クリックでこの日の売上内訳を表示">📅 ${sp.day.key}（${wd}）</span><span style="font-size:13px;">¥${sp.day.sales.toLocaleString()} <span style="color:#e67e22; font-weight:bold;">${ratioText}</span></span></div>${causeHtml}`;
             listEl.appendChild(row);
         });
+    }
+
+
+    // ===== 💎 プレミアム分配金（公式CSV） =====
+    function loadItemIdMap() { try { return JSON.parse(localStorage.getItem('analyzerItemIdMap') || '{}'); } catch (e) { return {}; } }
+    function saveItemIdMap(m) { try { localStorage.setItem('analyzerItemIdMap', JSON.stringify(m)); } catch (e) {} }
+    function loadPremiumMap() { try { return JSON.parse(localStorage.getItem('analyzerPremiumMap') || '{}'); } catch (e) { return {}; } }
+    function savePremiumMap(m) { try { localStorage.setItem('analyzerPremiumMap', JSON.stringify(m)); } catch (e) {} }
+
+    function isOfficialReturnCSV(text) {
+        return text.includes('Country of Sale') && text.includes('Revenue Share') && text.includes('Item ID');
+    }
+
+    function parseOfficialReturnCSV(text) {
+        const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter(l => l.trim() !== '');
+        if (lines.length <= 1) return 0;
+        const split = (l) => l.split(/,(?=(?:(?:[^"]*"){2})*[^"]*$)/).map(v => v.replace(/^"|"$/g, '').trim());
+        const h = split(lines[0]);
+        const iFrom = h.indexOf('From (GMT+9:00)'), iType = h.indexOf('Type'), iId = h.indexOf('Item ID'),
+              iTitle = h.indexOf('Item Title'), iCountry = h.indexOf('Country of Sale'), iShare = h.indexOf('Revenue Share');
+        if (iId === -1 || iCountry === -1 || iShare === -1) return 0;
+        let added = 0;
+        for (let i = 1; i < lines.length; i++) {
+            const row = split(lines[i]);
+            if (row[iCountry] !== 'Premium') continue;
+            const m = (row[iFrom] || '').match(/^(\d{4})[.\/-](\d{1,2})/);
+            if (!m) continue;
+            const period = `${m[1]}年${String(m[2]).padStart(2, '0')}月`;
+            const amount = parseFloat((row[iShare] || '').replace(/,/g, '')) || 0;
+            const id = row[iId];
+            // 同じ月・同じ作品を再読み込みしたら上書き
+            globalPremiumRows = globalPremiumRows.filter(x => !(x.period === period && x.id === id));
+            globalPremiumRows.push({ period, type: row[iType] || '', id, title: row[iTitle] || '', amount });
+            added++;
+        }
+        return added;
+    }
+
+    function premiumTypeToCategory(type) {
+        if (type === 'Emoji') return '絵文字';
+        if (type === 'Sticker') return 'スタンプ';
+        if (type === 'Theme') return '着せ替え';
+        return '';
+    }
+
+    function updatePremiumCard() {
+        const body = document.getElementById('premiumTableBody');
+        if (!body) return;
+        const sel = document.getElementById('premiumMonthFilter');
+        const summary = document.getElementById('premiumSummary');
+        const note = document.getElementById('premiumNote');
+
+        // 月ドロップダウン更新
+        const cur = sel.value;
+        const periods = [...new Set(globalPremiumRows.map(x => x.period))].sort();
+        sel.innerHTML = '<option value="all">全期間</option>';
+        periods.forEach(pr => { const o = document.createElement('option'); o.value = pr; o.textContent = pr; sel.appendChild(o); });
+        if (periods.includes(cur)) sel.value = cur;
+
+        body.innerHTML = '';
+        if (globalPremiumRows.length === 0) {
+            summary.innerHTML = '';
+            note.textContent = '公式サイトからダウンロードした分配金CSV（return-….csv）をドロップすると、プレミアムで分配金がついた作品がここに表示されます。';
+            return;
+        }
+
+        const mode = sel.value;
+        const manualMap = loadPremiumMap();
+        const autoMap = loadItemIdMap();
+        const map = {};
+        Object.keys(autoMap).forEach(k => { map[k] = autoMap[k]; });
+        Object.keys(manualMap).forEach(k => { map[k] = manualMap[k]; }); // 手動の紐付けを優先
+        // 作品（Item ID）ごとに合算
+        const agg = {};
+        globalPremiumRows.filter(x => mode === 'all' || x.period === mode).forEach(x => {
+            if (!agg[x.id]) agg[x.id] = { id: x.id, type: x.type, title: x.title, amount: 0 };
+            agg[x.id].amount += x.amount;
+        });
+        const items = Object.values(agg).sort((a, b) => b.amount - a.amount);
+        const total = items.reduce((a, b) => a + b.amount, 0);
+        const paid = items.filter(x => x.amount > 0).length;
+        const box = (label, value, sub, color) => `<div style="background:#f8f9fa; border:1px solid #eee; border-radius:6px; padding:8px; text-align:center;"><div style="font-size:10px; color:#888;">${label}</div><div style="font-size:18px; font-weight:bold; color:${color || '#2c3e50'};">${value}</div><div style="font-size:10px; color:#999;">${sub}</div></div>`;
+        summary.innerHTML =
+            box('分配金 合計', `¥${Math.round(total).toLocaleString()}`, mode === 'all' ? '読み込んだ全期間' : mode, '#8e44ad') +
+            box('分配のあった作品', `${paid}作品`, `公式CSV内 ${items.length}作品中`) +
+            box('1作品あたり平均', `¥${paid ? (Math.round(total / paid * 10) / 10).toLocaleString() : 0}`, '分配のあった作品のみ');
+        const unmapped = items.filter(x => !map[x.id]).length;
+        note.innerHTML = `公式CSVの「Revenue Share」列（Country of Sale＝Premium の行）を分配金として集計しています。` +
+            (unmapped > 0 ? `<br>⚠️ <b>${unmapped}作品</b>が未紐付けです。「アイテムID」列のある一覧CSV（line_items_….csv）も一緒に読み込むと自動で日本語名が入ります。個別に選択して紐付けることもできます。` : '<br>✅ すべて紐付け済みです。');
+
+        const knownTitles = [...new Set([...Object.keys(globalProductTotals), ...Object.keys(globalShopData)])].sort();
+        items.forEach((it, idx) => {
+            const tr = document.createElement('tr');
+            tr.style.borderBottom = '1px solid #eee';
+            const cat = premiumTypeToCategory(it.type);
+
+            const tdRank = document.createElement('td'); tdRank.style.cssText = 'padding:6px; color:#999;'; tdRank.textContent = idx + 1;
+
+            const tdTitle = document.createElement('td'); tdTitle.style.cssText = 'padding:6px; min-width:200px;';
+            const select = document.createElement('select');
+            select.className = 'month-select';
+            select.style.cssText = 'max-width:100%; width:100%; font-size:12px;';
+            const o0 = document.createElement('option'); o0.value = ''; o0.textContent = '（未紐付け：日本語タイトルを選択）'; select.appendChild(o0);
+            // 種別が合う作品を優先して表示（カテゴリ不明のものも含める）
+            knownTitles.filter(t => { if (map[it.id] === t) return true; const c = getTitleCategoryGlobal(t); return !cat || !c || c.includes(cat); })
+                .forEach(t => { const o = document.createElement('option'); o.value = t; o.textContent = t; select.appendChild(o); });
+            if (map[it.id]) select.value = map[it.id];
+            select.addEventListener('change', () => {
+                const m2 = loadPremiumMap();
+                if (select.value) m2[it.id] = select.value; else delete m2[it.id];
+                savePremiumMap(m2);
+                updatePremiumCard();
+            });
+            const sub = document.createElement('div'); sub.style.cssText = 'font-size:10px; color:#aaa; margin-top:2px;';
+            sub.textContent = `${it.title}（ID: ${it.id}）` + ((!manualMap[it.id] && autoMap[it.id]) ? ' ✓IDで自動紐付け' : '');
+            tdTitle.appendChild(select); tdTitle.appendChild(sub);
+
+            const tdType = document.createElement('td'); tdType.style.cssText = 'padding:6px; text-align:center; font-size:12px; white-space:nowrap;';
+            tdType.textContent = ({ Emoji: '😀絵文字', Sticker: '🏷️スタンプ', Theme: '👗着せ替え' })[it.type] || it.type;
+
+            const tdAmt = document.createElement('td'); tdAmt.style.cssText = 'padding:6px; text-align:right; font-weight:bold; color:' + (it.amount > 0 ? '#8e44ad' : '#bbb') + '; white-space:nowrap;';
+            tdAmt.textContent = `¥${Math.round(it.amount * 10) / 10}`;
+
+            tr.appendChild(tdRank); tr.appendChild(tdTitle); tr.appendChild(tdType); tr.appendChild(tdAmt);
+            body.appendChild(tr);
+        });
+    }
+
+    // 読み込んだ作品のうち、210円として扱われているものを表示（登録タイトルがどれにも一致しない場合は警告）
+    function renderPrice210Matches() {
+        const el = document.getElementById('price210Matches');
+        if (!el) return;
+        const loaded = Object.keys(globalProductTotals || {});
+        if (loaded.length === 0) { el.textContent = '（売上CSVを読み込むと、一致した作品がここに表示されます）'; return; }
+        const hit = loaded.filter(isPrice210Title);
+        const notFound = getPrice210Titles().filter(e => {
+            const ne = normalizeTitleForMatch(e);
+            return ne.length >= 4 && !loaded.some(t => { const nt = normalizeTitleForMatch(t); return nt.includes(ne) || ne.includes(nt); });
+        });
+        let html = `✅ 210円として計算中：<b>${hit.length}作品</b>` + (hit.length ? '<br>' + hit.map(t => '・' + t.replace(/</g, '&lt;')).join('<br>') : '');
+        if (notFound.length) html += `<br>⚠️ 売上データに見つからない登録：<br>` + notFound.map(t => '・' + t.replace(/</g, '&lt;')).join('<br>');
+        el.innerHTML = html;
     }
 
     function updateWeekdayChartOnly() {
