@@ -2060,7 +2060,7 @@ function rebuildDailyLogTable() {
         updateSpikeCard();
 
         const cLabels = Object.keys(categoryData);
-        charts.category = new Chart(document.getElementById('categoryChart').getContext('2d'), { type: 'doughnut', data: { labels: cLabels, datasets: [{ data: cLabels.map(c => categoryData[c]), backgroundColor: ['#2ecc71', '#e67e22'] }] }, options: { responsive: true, maintainAspectRatio: false } });
+        charts.category = new Chart(document.getElementById('categoryChart').getContext('2d'), { type: 'doughnut', data: { labels: cLabels, datasets: [{ data: cLabels.map(c => categoryData[c]), backgroundColor: cLabels.map(c => c.includes('絵文字') ? '#2980b9' : (c.includes('着せ替え') || c.includes('着せかえ')) ? '#8e44ad' : c.includes('スタンプ') ? '#2ecc71' : '#95a5a6') }] }, options: { responsive: true, maintainAspectRatio: false } });
 
         const coLabels = Object.keys(countryData); const countryColors = ['#06C755', '#e67e22', '#e74c3c', '#9b59b6', '#f1c40f'];
         charts.country = new Chart(document.getElementById('countryChart').getContext('2d'), { type: 'doughnut', data: { labels: coLabels, datasets: [{ data: coLabels.map(co => countryData[co]), backgroundColor: countryColors.slice(0, coLabels.length) }] }, options: { responsive: true, maintainAspectRatio: false } });
